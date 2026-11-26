@@ -8,10 +8,23 @@ module
 
 public import CslibFrontier.Computability.Complexity.FineGrained.CountingPowerSearch
 import CslibFrontier.Computability.Complexity.FineGrained.CountingNativeModelCount
+import CslibFrontier.Computability.Complexity.FineGrained.SharpSatisfiabilityHypothesis
 import CslibFrontier.Computability.Complexity.FineGrained.SparseCountingScale
 import CslibFrontier.Tactic.EncLen
 
-/-! Exercise the power-budget search on a native counter with a superpolynomial allowance. -/
+/-! Exercise the power-budget search on a native counter with a superpolynomial allowance
+and use the size-to-variable transfer for a counting lower bound. -/
+
+section
+
+open Cslib Cslib.Complexity Cslib.Logic.PL Turing.MultiTapeTM
+
+-- The decision hypothesis implies a square-root exponent lower bound for #3SAT in variables.
+example (h : SH) :
+    ¬ ComputableInPowerExpTime SharpThreeSAT encCNF encNat CNF.numVars (1 / 2) :=
+  (SharpSH_iff_WeakSharpETH.mp h.sharpSH) _ (by norm_num) (by norm_num)
+
+end
 
 public section
 
@@ -53,12 +66,20 @@ private noncomputable def expAllowance (A n : ℕ) : ℕ :=
   (Finset.range (n + 1)).sup fun m => ⌈(2 : ℝ) ^ ((A : ℝ) * interpolationScale m)⌉₊
 
 /-- A native width-two counter with a padded, superpolynomial workspace allowance yields exact
-counts on the empty CNF both with no declared variables and with three unused variables. -/
+counts on the empty CNF with zero or three declared variables and satisfies the time envelope
+when rejecting an out-of-range variable. -/
 theorem powerBudget_counts_with_superpolynomial_allowance :
-    ∃ (Q count T S : Unit × ℕ × CNF ℕ → ℕ),
+    ∃ (Q count T S : Unit × ℕ × CNF ℕ → ℕ) (c e r : ℕ),
       ¬ PolyBounded (fun x => (encPair encUnit (encPair encUnary encCNF) x).length) Q ∧
       ComputableInO count (encPair encUnit (encPair encUnary encCNF)) encNat T S ∧
-      count ((), 0, []) = 1 ∧ count ((), 3, []) = 8 := by
+      count ((), 0, []) = 1 ∧ count ((), 3, []) = 8 ∧
+      let declared : ℕ := 0
+      let d : ℕ := 2
+      let invalid : Unit × ℕ × CNF ℕ := ((), declared, [[(0, true)]])
+      let L := (encPair encUnit (encPair encUnary encCNF) invalid).length
+      count invalid = 0 ∧
+      (T invalid : ℝ) ≤ 6 * 2 ^ (3 * (declared + 1 : ℝ) ^ (1 - (d : ℝ)⁻¹)) *
+        (c * ((L : ℝ) + 1) ^ e + r) := by
   obtain ⟨g, A, e, b, hg, hcounter⟩ := CountingNativeEndpoint.exists_modelCounter 2
   have hproj : ComputableInPolyTime
       (Prod.snd : (Unit × ℕ) × CNF ℕ → CNF ℕ) encLeaf encCNF :=
@@ -72,7 +93,7 @@ theorem powerBudget_counts_with_superpolynomial_allowance :
   have hresult := exists_computableInO_searchDeclared_powerBudget encUnit (k := 2) (d := 2)
     (by decide) (by decide) (R := R) (Q := Q) (hcounter.comp ha.inO)
     (fun _ ψ hw _ _ _ => hg ψ hw)
-  obtain ⟨count, T, S, _, _, hc, _, hspec, _⟩ := hresult (by
+  obtain ⟨count, T, S, c, e, hc, _, hspec, hT⟩ := hresult (by
     intro x ψ _ _ hsub _ hlen
     have hlen' : (encLeaf ((x.1, x.2.1), ψ)).length ≤ leafSize x := by
       rw [leafSize, length_encPair]
@@ -88,11 +109,41 @@ theorem powerBudget_counts_with_superpolynomial_allowance :
         (Nat.mul_le_mul htime (Nat.pow_le_pow_left (Nat.succ_le_succ hlen) e))
     · exact Nat.add_le_add (Nat.pow_le_pow_left (Nat.succ_le_succ hlen') a)
         (Nat.pow_le_pow_left (Nat.succ_le_succ hlen) b))
-  refine ⟨Q, count, T, S, hQ, hc, ?_⟩
+  let invalid : Input := ((), 0, [[(0, true)]])
+  refine ⟨Q, count, T, S, c, e, R invalid, hQ, hc, ?_⟩
   have hempty (n : ℕ) : count ((), n, []) = 2 ^ n := by
     have hvalid : CNF.validDeclaredInput 2 n [] = true :=
       CNF.validDeclaredInput_eq_true_iff.mpr ⟨by simp, by simp [CNF.vars]⟩
     simpa only [hvalid, ↓reduceIte, CNF.modelCountOn_nil, Finset.card_range] using hspec ((), n, [])
-  exact ⟨hempty 0, hempty 3⟩
+  have hinvalid : CNF.validDeclaredInput 2 0 [[(0, true)]] ≠ true := by decide
+  refine ⟨hempty 0, hempty 3, ?_, ?_⟩
+  · have hvalue := hspec invalid
+    change count invalid =
+      (if CNF.validDeclaredInput 2 0 [[(0, true)]] then
+        CNF.modelCountOn [[(0, true)]] (Finset.range 0) else 0) at hvalue
+    rwa [ite_eq_right hinvalid] at hvalue
+  · exact hT ((), 0, [[(0, true)]])
+
+-- A variable-count lower bound rules out a square-root size exponent for #3SAT.
+example (hhard : ∀ q : ℝ, 0 < q → q < 1 →
+    ¬ ComputableInPowerExpTime SharpThreeSAT encCNF encNat CNF.numVars q) :
+    ¬ ComputableInPowerExpTime SharpThreeSAT encCNF encNat
+      (fun φ => φ.numVars + φ.length) (1 / 2) := by
+  intro h
+  have hthree : ComputableInPowerExpTime (SharpKSAT 3) encCNF encNat
+      (fun φ => φ.numVars + φ.length) (1 / 2) := by
+    simpa only [SharpKSAT_three] using h
+  obtain ⟨q, hq, hq1, hcount⟩ :=
+    hthree.SharpKSAT_numVars_of_size (by decide) (by norm_num) (by norm_num)
+  exact hhard q hq hq1 (by simpa only [SharpKSAT_three] using hcount)
+
+-- The decision transfer gives a size lower bound from the corresponding variable hypothesis.
+example (hhard : ∀ q : ℝ, 0 < q → q < 1 →
+    ¬ DecidableInPowerExpTime (KSAT 3) encCNF CNF.numVars q) :
+    ¬ DecidableInPowerExpTime (KSAT 3) encCNF (fun φ => φ.numVars + φ.length) (1 / 2) := by
+  intro h
+  obtain ⟨q, hq, hq1, hdec⟩ :=
+    h.KSAT_numVars_of_size (by decide) (by norm_num) (by norm_num)
+  exact hhard q hq hq1 hdec
 
 end CslibFrontierTests.CountingPowerSearch
