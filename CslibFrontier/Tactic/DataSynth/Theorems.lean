@@ -152,6 +152,8 @@ structure GeneralEntry where
 structure DataSynthTheorems where
   /-- The theorems, indexed by their conclusions. -/
   theorems : RefinedDiscrTree GeneralTheorem := {}
+  /-- A hash of the theorems added so far, in order, identifying this state of the tree. -/
+  fingerprint : UInt64 := 0
   deriving Inhabited
 
 /-- Extension type for general data-synthesis theorems. -/
@@ -163,9 +165,17 @@ initialize dataSynthTheoremsExt : DataSynthTheoremsExt ←
     name := by exact decl_name%
     initial := {}
     addEntry := fun d e =>
-      { d with theorems := e.keysWithLazy.foldl (fun thms (key, lazy) =>
-          RefinedDiscrTree.insert thms key (lazy, e.thm)) d.theorems }
+      { d with
+        theorems := e.keysWithLazy.foldl (fun thms (key, lazy) =>
+          RefinedDiscrTree.insert thms key (lazy, e.thm)) d.theorems
+        fingerprint := mixHash d.fingerprint (hash e.thm.thmName) }
   }
+
+/-- The general-theorem tree with the lazy entries forced by earlier `data_synth` runs, tagged
+with the `DataSynthTheorems.fingerprint` of the state it was forced from. A cache: a stale or
+missing value only costs forcing the entries again. -/
+initialize forcedTheoremsCache : IO.Ref (UInt64 × Option (RefinedDiscrTree GeneralTheorem)) ←
+  IO.mkRef (0, none)
 
 /-- The entry for the theorem `declName`, indexed by its conclusion with the output arguments
 replaced by metavariables. -/
@@ -195,16 +205,19 @@ def addTheorem (declName : Name) (kind : AttributeKind := .global)
     (prio : Nat := eval_prio default) : MetaM Unit := do
   dataSynthTheoremsExt.add (← getEntryFromConst declName prio) kind
 
-/-- Match `e` and all its prefixes (peeling off arguments) against the tree. A replacement for the
+/-- Match `e` and all its prefixes (peeling off arguments) against the tree, returning the tree with
+the lazily computed entries the lookup forced, for reuse by later lookups. A replacement for the
 `getMatchWithScoreWithExtra` missing from Mathlib, from SciLean's
 `SciLean.Lean.Meta.RefinedDiscrTree`. -/
-def getMatchWithExtra {α : Type} (d : RefinedDiscrTree α) (e : Expr) (unify : Bool) :
-    MetaM (Array (Array α × (Nat × Nat))) := do
+def getMatchWithExtra' {α : Type} (d : RefinedDiscrTree α) (e : Expr) (unify : Bool) :
+    MetaM (Array (Array α × (Nat × Nat)) × RefinedDiscrTree α) := do
   let mut results := #[]
+  let mut d := d
   let mut e' := e
   let mut numExtraArgs := 0
   repeat
-    let (matchResult, _) ← d.getMatch e' unify (matchRootStar := true)
+    let (matchResult, d') ← d.getMatch e' unify (matchRootStar := true)
+    d := d'
     for (score, arrs) in matchResult.elts do
       for thms in arrs do
         results := results.push (thms, (score, numExtraArgs))
@@ -213,7 +226,12 @@ def getMatchWithExtra {α : Type} (d : RefinedDiscrTree α) (e : Expr) (unify : 
       numExtraArgs := numExtraArgs + 1
     else
       break
-  return results
+  return (results, d)
+
+/-- `getMatchWithExtra'` without the updated tree. -/
+def getMatchWithExtra {α : Type} (d : RefinedDiscrTree α) (e : Expr) (unify : Bool) :
+    MetaM (Array (Array α × (Nat × Nat))) :=
+  (·.1) <$> getMatchWithExtra' d e unify
 
 end Cslib.Tactic.DataSynth
 

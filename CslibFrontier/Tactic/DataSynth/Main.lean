@@ -229,6 +229,37 @@ partial def normalizeCore (e : Expr) : DataSynthM Expr := do
       return .mdata d (← normalizeCore e)
     | e => return e
 
+/-- The value of a closed `ℕ` term built from numerals with `+`, `*`, `^`, `max` and `min` at
+their standard instances, if it is one. -/
+partial def evalNatArith? (e : Expr) : Option Nat :=
+  match e.nat? with
+  | some n => some n
+  | none =>
+    match e.getAppFnArgs with
+    | (``HAdd.hAdd, #[.const ``Nat [], .const ``Nat [], .const ``Nat [], i, a, b]) =>
+      if i == stdInst ``instAddNat ``instHAdd then bin (· + ·) a b else none
+    | (``HMul.hMul, #[.const ``Nat [], .const ``Nat [], .const ``Nat [], i, a, b]) =>
+      if i == stdInst ``instMulNat ``instHMul then bin (· * ·) a b else none
+    | (``Max.max, #[.const ``Nat [], i, a, b]) =>
+      if i == .const ``Nat.instMax [] then bin max a b else none
+    | (``Min.min, #[.const ``Nat [], i, a, b]) =>
+      if i == .const ``instMinNat [] then bin min a b else none
+    | _ => none
+where
+  stdInst (inst h : Name) : Expr := mkApp2 (.const h [0]) (.const ``Nat []) (.const inst [])
+  bin (op : Nat → Nat → Nat) (a b : Expr) : Option Nat := do
+    return op (← evalNatArith? a) (← evalNatArith? b)
+
+/-- Replace every closed `ℕ` arithmetic subterm of `e` by its numeral (a definitional
+equality). -/
+def reduceNatArith (e : Expr) : CoreM Expr :=
+  Core.transform e (pre := fun e =>
+    if e.isApp then
+      match evalNatArith? e with
+      | some n => return .done (mkNatLit n)
+      | none => return .continue
+    else return .continue)
+
 def normalize (e : Expr) : DataSynthM (Simp.Result) := do
 
   withMainTrace
@@ -252,6 +283,9 @@ def normalize (e : Expr) : DataSynthM (Simp.Result) := do
   if cfg.norm_dsimp then
     e ← Simp.dsimp e
 
+  if cfg.norm_nat then
+    e ← reduceNatArith e
+
   let mut r : Simp.Result := { expr := e }
 
   if cfg.norm_simp then
@@ -266,12 +300,49 @@ def normalize (e : Expr) : DataSynthM (Simp.Result) := do
 
 def Result.normalize (r : Result) : DataSynthM Result := do
   withProfileTrace "normalize result" do
-  r.congr (← r.xs.mapM (fun x => instantiateMVars x >>= DataSynth.normalize ))
+  let rs ← r.xs.mapM (fun x => instantiateMVars x >>= DataSynth.normalize)
+  if (← read).config.skipTrivialCongr &&
+      (r.xs.zip rs).all (fun (x, r) => r.proof?.isNone && r.expr == x) then
+    return r
+  withProfileTrace "congr" do
+  r.congr rs
 
 def Goal.getCandidateTheorems (g : Goal) : DataSynthM (Array GeneralTheorem) := do
+  withProfileTrace "candidates" do
   let (_,e) ← g.mkFreshProofGoal
+  let cfg := (← read).config
   let ext := dataSynthTheoremsExt.getState (← getEnv)
-  let thms ← getMatchWithExtra ext.theorems e (unify := true)
+  let lookup (tree : RefinedDiscrTree GeneralTheorem) :
+      MetaM (Array (Array GeneralTheorem × (Nat × Nat)) × RefinedDiscrTree GeneralTheorem) := do
+    if cfg.candidateExtraArgs then
+      getMatchWithExtra' tree e (unify := true)
+    else
+      -- the conclusions of `data_synth` theorems are full applications of the declaration, so a
+      -- lookup of the goal with arguments removed finds nothing
+      let (r, tree) ← tree.getMatch e (unify := true) (matchRootStar := true)
+      let mut results := #[]
+      for (score, arrs) in r.elts do
+        for thms in arrs do
+          results := results.push (thms, (score, 0))
+      return (results, tree)
+  let thms ←
+    if cfg.cacheDiscrTree then do
+      let start ← match (← get).theorems? with
+        | some tree => pure tree
+        | none => do
+          let (fp, cached?) ← forcedTheoremsCache.get
+          if let some tree := cached? then
+            if cfg.cacheDiscrTreeGlobal && fp == ext.fingerprint then
+              pure tree
+            else pure ext.theorems
+          else pure ext.theorems
+      let (thms, tree) ← lookup start
+      modify fun s => { s with theorems? := some tree }
+      if cfg.cacheDiscrTreeGlobal then
+        forcedTheoremsCache.set (ext.fingerprint, some tree)
+      pure thms
+    else
+      (·.1) <$> lookup ext.theorems
   let thms := thms |>.map (·.1) |>.flatten |>.qsort (fun x y => x.priority > y.priority)
   return thms
 
@@ -432,7 +503,7 @@ def tryTheorem? (e : Expr) (thm : Theorem)
         trace[Meta.Tactic.data_synth] "failed to set {Expr.mvar mvarId} to {arg}"
         return none
 
-  unless (← isDefEq e type) do
+  unless (← withProfileTrace "unify" (isDefEq e type)) do
     trace[Meta.Tactic.data_synth] "unification failed\n{e}\n=?=\n{type}"
     return none
 
@@ -446,8 +517,9 @@ def tryTheorem? (e : Expr) (thm : Theorem)
         trace[Meta.Tactic.data_synth] "failed to set {Expr.mvar mvarId} to {arg}"
         return none
 
-  for x in xs do
-    let _ ← synthesizeArgument x
+  withProfileTrace "synthesize arguments" do
+    for x in xs do
+      let _ ← synthesizeArgument x
 
   for x in xs do
     let x ← instantiateMVars x
@@ -483,7 +555,7 @@ def tryTheorem?' (e : Expr) (thm : Theorem)
         trace[Meta.Tactic.data_synth] "failed to set {Expr.mvar mvarId} to {arg}"
         return none
 
-  unless (← isDefEq e type) do
+  unless (← withProfileTrace "unify" (isDefEq e type)) do
     trace[Meta.Tactic.data_synth] "unification failed\n{e}\n=?=\n{type}"
     return none
 
@@ -498,8 +570,9 @@ def tryTheorem?' (e : Expr) (thm : Theorem)
         trace[Meta.Tactic.data_synth] "failed to set {Expr.mvar mvarId} to {arg}"
         return none
 
-  for x in xs do
-    let _ ← synthesizeArgument x
+  withProfileTrace "synthesize arguments" do
+    for x in xs do
+      let _ ← synthesizeArgument x
 
   for x in xs do
     let x ← instantiateMVars x
@@ -570,21 +643,47 @@ partial def main (goal : Goal) : DataSynthM (Option Result) := do
 
   return none
 
-def mainCached (goal : Goal) (initialTrace := true) : DataSynthM (Option Result) := do
+/-- The cache key of `goal`: with `cacheModuloMVars`, its assigned metavariables instantiated and
+the others abstracted, so that goals differing only in which unassigned metavariable stands for an
+argument (such as an intermediate encoding still to be chosen) share an entry. -/
+def Goal.cacheKey (goal : Goal) : DataSynthM Goal := do
+  unless (← read).config.cacheModuloMVars do return goal
+  let e ← instantiateMVars goal.goal
+  let e ← if e.hasMVar then (·.expr) <$> abstractMVars e else pure e
+  return { goal with goal := e }
 
-  let go := do
-    match (← get).cache[goal]? with
-    | some r =>
+/-- Look `goal` up in the caches, or solve it with `solve` and record the outcome. A cached result
+for an alpha-equivalent goal is reused by unifying its statement with `goal`, which assigns the
+metavariables of `goal` as the original search did. -/
+def withCache (goal : Goal) (solve : DataSynthM (Option Result)) :
+    DataSynthM (Option Result) := do
+  let key ← goal.cacheKey
+  if (← get).failedCache.contains key then
+    trace[Meta.Tactic.data_synth] "using cached failure"
+    return none
+  match (← get).cache[key]? with
+  | some r =>
+    if key.goal == goal.goal then
       trace[Meta.Tactic.data_synth] "using cached result"
       return r
-    | none =>
-      match ← main goal with
-      | some r =>
-        modify (fun s => {s with cache := s.cache.insert goal r})
-        return r
-      | none =>
-        modify (fun s => {s with failedCache := s.failedCache.insert goal})
-        return none
+    try
+      let r ← withProfileTrace "reuse cached result" (goal.getResultFrom r.proof)
+      trace[Meta.Tactic.data_synth] "using cached result"
+      return r
+    catch _ =>
+      pure ()
+  | none => pure ()
+  match ← solve with
+  | some r =>
+    modify (fun s => {s with cache := s.cache.insert key r})
+    return r
+  | none =>
+    modify (fun s => {s with failedCache := s.failedCache.insert key})
+    return none
+
+def mainCached (goal : Goal) (initialTrace := true) : DataSynthM (Option Result) := do
+
+  let go := withCache goal (main goal)
 
   if initialTrace then
     withMainTrace
@@ -897,8 +996,17 @@ def compCase (goal : Goal) (f g : FunData) : DataSynthM (Option Result) := do
   for thm in thms do
     try
       let some (thm, fgoal, ggoal) ← compGoals thm goal (← f.toExpr) (← g.toExpr) | continue
-      let some hf ← dataSynthFun fgoal f | continue
-      let some hg ← dataSynthFun ggoal g | continue
+      let (hf, hg) ← if (← read).config.compInnerFirst then
+          -- solving `g` first assigns the intermediate arguments, such as an encoding, that
+          -- `f`'s goal shares with it; instantiate them so that `f`'s goal is closed
+          let some hg ← dataSynthFun ggoal g | continue
+          let fgoal := { fgoal with goal := ← instantiateMVars fgoal.goal }
+          let some hf ← dataSynthFun fgoal f | continue
+          pure (hf, hg)
+        else
+          let some hf ← dataSynthFun fgoal f | continue
+          let some hg ← dataSynthFun ggoal g | continue
+          pure (hf, hg)
       let some r ← compResults goal thm (← f.toExpr) (← g.toExpr) hf hg | continue
       let r ← r.normalize
       return r
@@ -1013,18 +1121,7 @@ def mainFunCached (goal : Goal) (f : FunData) : DataSynthM (Option Result) := do
 
   trace[Meta.Tactic.data_synth.input] "{← f.pp}"
 
-  match (← get).cache[goal]? with
-  | some r =>
-    trace[Meta.Tactic.data_synth] "using cached result"
-    return r
-  | none =>
-    match ← mainFun goal f with
-    | some r =>
-      modify (fun s => {s with cache := s.cache.insert goal r})
-      return r
-    | none =>
-      modify (fun s => {s with failedCache := s.failedCache.insert goal})
-      return none
+  withCache goal (mainFun goal f)
 
 def dataSynthImpl (goal : Goal) : DataSynthM (Option Result) := do
   if let .some f ← goal.getInputFun? then

@@ -9,8 +9,10 @@ module
 
 public import CslibFrontier.Tactic.DataSynth.Util
 public import CslibFrontier.Tactic.DataSynth.Decl
+public import CslibFrontier.Tactic.DataSynth.Theorems
 public meta import CslibFrontier.Tactic.DataSynth.Util
 public meta import CslibFrontier.Tactic.DataSynth.Decl
+public meta import CslibFrontier.Tactic.DataSynth.Theorems
 public meta import Lean.Meta.Tactic.Simp
 
 /-!
@@ -116,6 +118,26 @@ structure DataSynthConfig where
   norm_simp := false
   norm_dsimp := false
   domainDec := true
+  /-- Evaluate closed `ℕ` arithmetic (`+`, `*`, `^`, `max`, `min` of numerals) in the synthesized
+  data after every step, by definitional unfolding. -/
+  norm_nat := false
+  /-- Keep the general-theorem discrimination tree, with its lazily computed entries, in the state
+  across lookups, instead of recomputing them for every goal. -/
+  cacheDiscrTree := true
+  /-- Also keep the forced tree across `data_synth` runs, while the registered theorems are
+  unchanged. -/
+  cacheDiscrTreeGlobal := true
+  /-- Also look up the goal with trailing arguments removed, as SciLean does. The conclusions of
+  `data_synth` theorems are full applications, so these lookups find nothing. -/
+  candidateExtraArgs := false
+  /-- Skip the `Eq.mp` congruence step of normalization when it changed nothing. -/
+  skipTrivialCongr := true
+  /-- In a composition `f ∘ g`, solve the inner goal `g` first, so that the intermediate argument
+  (such as an encoding) is fixed before the outer goal `f` is looked up and cached. -/
+  compInnerFirst := true
+  /-- Key the result caches by the goal with its unassigned metavariables abstracted, and reuse a
+  cached result by unification. -/
+  cacheModuloMVars := true
 
 structure Config extends DataSynthConfig, Simp.Config
 
@@ -130,6 +152,8 @@ structure State where
   cache : Std.HashMap Goal Result := {}
   /-- cache for failed goals -/
   failedCache : Std.HashSet Goal := {}
+  /-- The general-theorem discrimination tree with the entries forced so far. -/
+  theorems? : Option (RefinedDiscrTree GeneralTheorem) := none
   /-- Log failures messages that should be displayed to the user at the end. -/
   msgLog : List MessageData := []
 
