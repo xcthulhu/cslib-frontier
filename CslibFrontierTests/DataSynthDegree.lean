@@ -49,6 +49,38 @@ theorem singleton_rule {α : Type} (enc : α ↪ List Bool) :
     ComputableInDegree (fun a : α => [a]) enc (encList enc) 1 1 :=
   ((ComputableInDegree.cons enc).comp (ComputableInDegree.id'.prod (const_rule [])) :).mono
 
+/-! Binary operations in composed form, `fun x => f x ⋆ g x`, as `fun_prop`'s rules are stated:
+one rule application per operation instead of a composition with a pairing, and a proof that
+reuses the subterms `f` and `g` of the goal. With them, a chain of eight additions takes about
+half the time and proof size. -/
+
+/-- Addition of two computed numbers. -/
+@[data_synth]
+theorem add_rule {α : Type} {encIn : α ↪ List Bool} {f g : α → ℕ} {d₁ e₁ d₂ e₂ : ℕ}
+    (hf : ComputableInDegree f encIn encNat d₁ e₁) (hg : ComputableInDegree g encIn encNat d₂ e₂) :
+    ComputableInDegree (fun x => f x + g x) encIn encNat
+      (max (max d₁ d₂) (max e₁ e₂ * 1)) (max e₁ e₂ * 1) :=
+  comp_rule (fun x => (f x, g x)) (fun p => p.1 + p.2) (hf.prod hg) ComputableInDegree.natAdd
+
+/-- Multiplication of two computed numbers. -/
+@[data_synth]
+theorem mul_rule {α : Type} {encIn : α ↪ List Bool} {f g : α → ℕ} {d₁ e₁ d₂ e₂ : ℕ}
+    (hf : ComputableInDegree f encIn encNat d₁ e₁) (hg : ComputableInDegree g encIn encNat d₂ e₂) :
+    ComputableInDegree (fun x => f x * g x) encIn encNat
+      (max (max d₁ d₂) (max e₁ e₂ * 3)) (max e₁ e₂ * 1) :=
+  comp_rule (fun x => (f x, g x)) (fun p => p.1 * p.2) (hf.prod hg) computableInDegree_mul
+
+/-- Concatenation of two computed framed lists. -/
+@[data_synth]
+theorem append_rule {α δ : Type} {encIn : α ↪ List Bool} {enc : δ ↪ List Bool}
+    {f g : α → List δ} {d₁ e₁ d₂ e₂ : ℕ}
+    (hf : ComputableInDegree f encIn (encList enc) d₁ e₁)
+    (hg : ComputableInDegree g encIn (encList enc) d₂ e₂) :
+    ComputableInDegree (fun x => f x ++ g x) encIn (encList enc)
+      (max (max d₁ d₂) (max e₁ e₂ * 1)) (max e₁ e₂ * 1) :=
+  comp_rule (fun x => (f x, g x)) (fun p => p.1 ++ p.2) (hf.prod hg)
+    (ComputableInDegree.listAppend enc)
+
 end Rules
 
 /-! ### Showing synthesized data -/
