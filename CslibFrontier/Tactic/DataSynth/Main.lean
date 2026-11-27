@@ -283,7 +283,7 @@ def normalize (e : Expr) : DataSynthM (Simp.Result) := do
   if cfg.norm_dsimp then
     e ← Simp.dsimp e
 
-  if cfg.norm_nat then
+  if cfg.normNat then
     e ← reduceNatArith e
 
   let mut r : Simp.Result := { expr := e }
@@ -1099,6 +1099,9 @@ partial def mainFun (goal : Goal) (f : FunData) : DataSynthM (Option Result) := 
       return r
     else if let .some (f,g) ← f.nontrivialAppDecomposition then
       trace[Meta.Tactic.data_synth] "decomposition {← f.toExpr} ∘ {← g.toExpr}"
+      compCase goal f g
+    else if let .some (f,g) ← f.projDecomposition? then
+      trace[Meta.Tactic.data_synth] "projection {← f.toExpr} ∘ {← g.toExpr}"
       compCase goal f g
     else
       return none

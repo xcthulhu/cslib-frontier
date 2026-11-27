@@ -7,6 +7,7 @@ Authors: Tomáš Skřivan
 module
 -- upstream: candidate (Mathlib, beside `Mathlib/Tactic/FunProp/ToBatteries.lean`)
 
+public import CslibFrontier.Init
 public meta import Mathlib.Tactic.FunProp.ToBatteries
 public import Mathlib.Tactic.FunProp.ToBatteries
 

@@ -60,7 +60,7 @@ output arguments, runs `data_synth` and prints the solved statement. -/
 elab "#data_synth" simp:(&" simp")? nat:(&" nat")? ppSpace t:term : command =>
     runTermElabM fun _ => do
   let cfg : Cslib.Tactic.DataSynth.Config :=
-    { norm_simp := simp.isSome, norm_nat := nat.isSome }
+    { norm_simp := simp.isSome, normNat := nat.isSome }
   let e ← Term.elabTerm t (some (.sort 0))
   Term.synthesizeSyntheticMVarsNoPostponing
   let e ← instantiateMVars e
@@ -176,7 +176,7 @@ theorem e5_funProp :
 
 Repeated subterms reuse cached results, and compositions solve the inner function first, which
 fixes the intermediate encoding: before that, `p.1.2.1` and `(p.1.1, p.2)` failed with an
-unassignable encoding. `norm_nat` evaluates the numeral degrees as they are built. -/
+unassignable encoding. `normNat` evaluates the numeral degrees as they are built. -/
 
 /--
 info: ComputableInDegree (fun p => p.1 + p.2 + p.1 + p.2 + p.1 + p.2 + p.1)
@@ -189,12 +189,51 @@ info: ComputableInDegree (fun p => p.1 + p.2 + p.1 + p.2 + p.1 + p.2 + p.1)
 -- Shapes of `fun_prop` sites in `TensorNetwork/ChildCursor.lean` and `Orthogonal/Subdivision.lean`.
 theorem proj3_dataSynth : ComputableInDegree (fun p : ((ℕ × ℕ) × ℕ × ℕ) × ℕ => p.1.2.1)
     (encPair (encPair (encPair encNat encNat) (encPair encNat encNat)) encNat) encNat 1 1 := by
-  data_synth (norm_nat := true)
+  data_synth (normNat := true)
 
 theorem projPair_dataSynth : ComputableInDegree (fun p : (ℕ × List ℕ) × (ℕ × ℕ) => (p.1.1, p.2))
     (encPair (encPair encNat (encList encNat)) (encPair encNat encNat))
     (encPair encNat (encPair encNat encNat)) 1 1 := by
-  data_synth (norm_nat := true)
+  data_synth (normNat := true)
+
+/-! ### Projections of a curried input
+
+The input `p : X₀ × X₁ × … × Xₙ` is curried into `x₀, …, xₙ`, so `p.2.2` arrives as a bound
+variable; it is solved as a projection after `Prod.snd`. Shapes of `fun_prop` sites in
+`TensorNetwork/DirectContraction.lean` (line 340) and `TensorNetwork/FastContractionPolyTime.lean`
+(lines 697 and 733). -/
+
+/--
+info: ComputableInDegree (fun p => ((p.1, p.2.2), 0)) (encPair encNat (encPair encNat encNat))
+  (encPair (encPair encNat encNat) encNat) 1 1
+-/
+#guard_msgs (whitespace := lax) in
+#data_synth nat ComputableInDegree (fun p : ℕ × ℕ × ℕ => ((p.1, p.2.2), (0 : ℕ)))
+  (encPair encNat (encPair encNat encNat)) (encPair (encPair encNat encNat) encNat) _ _
+
+/--
+info: ComputableInDegree (fun p => p.2.2.2)
+  (encPair encNat (encPair encNat (encPair encNat encNat))) encNat 1 1
+-/
+#guard_msgs (whitespace := lax) in
+#data_synth nat ComputableInDegree (fun p : ℕ × ℕ × ℕ × ℕ => p.2.2.2)
+  (encPair encNat (encPair encNat (encPair encNat encNat))) encNat _ _
+
+/--
+info: ComputableInDegree (fun r => r.1.1.2.2)
+  (encPair (encPair (encPair encNat (encPair encNat encNat)) encNat) encNat) encNat 1 1
+-/
+#guard_msgs (whitespace := lax) in
+#data_synth nat ComputableInDegree (fun r : ((ℕ × ℕ × ℕ) × ℕ) × ℕ => r.1.1.2.2)
+  (encPair (encPair (encPair encNat (encPair encNat encNat)) encNat) encNat) encNat _ _
+
+/--
+info: ComputableInDegree (fun p => p.2.2.2 + 1)
+  (encPair encNat (encPair encNat (encPair encNat encNat))) encNat 1 1
+-/
+#guard_msgs (whitespace := lax) in
+#data_synth nat ComputableInDegree (fun p : ℕ × ℕ × ℕ × ℕ => p.2.2.2 + 1)
+  (encPair encNat (encPair encNat (encPair encNat encNat))) encNat _ _
 
 /-! ### Symbolic degrees from hypotheses (library: `ComputableInPolyTime.binary_add'`) -/
 

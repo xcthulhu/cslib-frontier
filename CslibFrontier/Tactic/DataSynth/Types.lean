@@ -120,7 +120,7 @@ structure DataSynthConfig where
   domainDec := true
   /-- Evaluate closed `ℕ` arithmetic (`+`, `*`, `^`, `max`, `min` of numerals) in the synthesized
   data after every step, by definitional unfolding. -/
-  norm_nat := false
+  normNat := false
   /-- Keep the general-theorem discrimination tree, with its lazily computed entries, in the state
   across lookups, instead of recomputing them for every goal. -/
   cacheDiscrTree := true
@@ -438,6 +438,26 @@ def decomposeDomain? (f : FunData) : MetaM (Option (Expr × Expr × Expr × FunD
       mkUncurryLambdaFVars xs₁ (withLet:=false)
 
     return some (p₁,p₂,q,g)
+
+/-- For `fun (x₀, x₁, …, xₙ) => xᵢ` with `0 < i`, the composition of `fun (x₁, …, xₙ) => xᵢ`
+after `Prod.snd`. The input of a function is curried along its right-nested product, so a
+projection such as `x.2.2` arrives here as a bound variable, which no rule matches. -/
+def projDecomposition? (fData : FunData) : MetaM (Option (FunData × FunData)) := do
+  withLCtx fData.lctx fData.insts do
+  let .fvar xId := fData.body | return none
+  let some i := fData.xs.findIdx? (· == .fvar xId) | return none
+  if i = 0 ∨ fData.xs.size ≤ 1 then return none
+  let .forallE _ dom _ _ ← whnfR (← inferType (← fData.toExpr)) | return none
+  withLocalDeclD `x dom fun x => do
+    let g : FunData := {
+      lctx := ← getLCtx
+      insts := ← getLocalInstances
+      leadingLets := fData.leadingLets
+      xs := #[x]
+      body := ← mkAppM ``Prod.snd #[x]
+    }
+    let f : FunData := { fData with xs := fData.xs.extract 1 fData.xs.size }
+    return some (f, g)
 
 /-- Tries to write function `fun (x₁,...,xₙ) => f x₁ ... x₂` as composition of two non-trivial
 functions. -/
