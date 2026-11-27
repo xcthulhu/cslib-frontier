@@ -47,7 +47,8 @@ def runDataSynth (g : Goal) (cfg : Config) (disch : Expr → MetaM (Option Expr)
   let methods := (← Simp.mkDefaultMethods).toMethodsRef
   let simpCtx ← Simp.mkContext (config := cfg.toConfig) (simpTheorems := #[← getSimpTheorems])
   let simpStateRef ← IO.mkRef {}
-  DataSynthM.runWith (dataSynth g) ctx methods simpCtx simpStateRef
+  DataSynthM.runWith (do (← dataSynth g).mapM (·.normalize (final := true)))
+    ctx methods simpCtx simpStateRef
 
 /-- The discharger given by `(disch := tac)`, if any. -/
 def elabDischarger (disch? : Option (TSyntax ``Parser.Tactic.discharger))

@@ -140,10 +140,30 @@ structure GeneralTheorem extends Theorem where
   priority : Nat := eval_prio default
   deriving Inhabited, BEq
 
+/-- The head symbol of the body of the function `f`, eta-expanded: a constant (projections
+`.proj` as their projection functions), `` `_var `` for a bound variable of `f`, `` `_fvar `` for
+another free variable, and `` `_star `` when the head is a metavariable, so that anything may
+match. -/
+def funHeadKey (f : Expr) : MetaM Name := do
+  let f ← instantiateMVars f
+  if f.getAppFn.isMVar then return `_star
+  lambdaTelescope (← etaExpand f) fun xs b => do
+    match b.headBeta.getAppFn with
+    | .const n _ => return n
+    | .proj s i _ =>
+      match getStructureInfo? (← getEnv) s with
+      | some info => return (info.fieldNames[i]?.map (s ++ ·)).getD `_other
+      | none => return `_other
+    | .fvar id => return if xs.any (·.fvarId! == id) then `_var else `_fvar
+    | .mvar _ => return `_star
+    | _ => return `_other
+
 /-- Entry for the `DataSynthTheorems` extension. -/
 structure GeneralEntry where
   /-- The theorem. -/
   thm : GeneralTheorem
+  /-- The head symbol of its input function (`funHeadKey`), if its declaration has one. -/
+  head? : Option Name := none
   /-- Its keys with the lazily computed remainder. -/
   keysWithLazy : List (RefinedDiscrTree.Key × RefinedDiscrTree.LazyEntry)
   deriving Inhabited
@@ -152,6 +172,8 @@ structure GeneralEntry where
 structure DataSynthTheorems where
   /-- The theorems, indexed by their conclusions. -/
   theorems : RefinedDiscrTree GeneralTheorem := {}
+  /-- The theorems by declaration and head symbol of their input function. -/
+  byHead : Std.HashMap (Name × Name) (Array GeneralTheorem) := {}
   /-- A hash of the theorems added so far, in order, identifying this state of the tree. -/
   fingerprint : UInt64 := 0
   deriving Inhabited
@@ -168,7 +190,10 @@ initialize dataSynthTheoremsExt : DataSynthTheoremsExt ←
       { d with
         theorems := e.keysWithLazy.foldl (fun thms (key, lazy) =>
           RefinedDiscrTree.insert thms key (lazy, e.thm)) d.theorems
-        fingerprint := mixHash d.fingerprint (hash e.thm.thmName) }
+        fingerprint := mixHash d.fingerprint (hash e.thm.thmName)
+        byHead := match e.head? with
+          | some h => d.byHead.alter (e.thm.dataSynthName, h) fun v? => (v?.getD #[]).push e.thm
+          | none => d.byHead }
   }
 
 /-- The general-theorem tree with the lazy entries forced by earlier `data_synth` runs, tagged
@@ -193,12 +218,13 @@ def getEntryFromConst (declName : Name) (prio : Nat := eval_prio default) :
     let X ← inferType args[i]!
     args := args.set! i (← mkFreshExprMVar X)
   let b := fn.beta args
+  let head? ← dataSynthDecl.inputArg.mapM fun i => funHeadKey args[i]!
   let keysWithLazy ← RefinedDiscrTree.initializeLazyEntryWithEta b
   let keys := keysWithLazy.map (·.1)
   trace[Meta.Tactic.data_synth] "dataSynth: {dataSynthDecl.name}\nthmName: {declName}\nkeys: {keys}"
   let thm : GeneralTheorem :=
     { dataSynthName := dataSynthDecl.name, thmName := declName, keys := keys, priority := prio }
-  return { thm := thm, keysWithLazy := keysWithLazy }
+  return { thm := thm, keysWithLazy := keysWithLazy, head? := head? }
 
 /-- Register `declName` as a general `data_synth` theorem. -/
 def addTheorem (declName : Name) (kind : AttributeKind := .global)

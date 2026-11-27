@@ -130,6 +130,17 @@ structure DataSynthConfig where
   /-- Also look up the goal with trailing arguments removed, as SciLean does. The conclusions of
   `data_synth` theorems are full applications, so these lookups find nothing. -/
   candidateExtraArgs := false
+  /-- Look up general theorems by the head symbol of the goal's input function instead of the
+  discrimination tree; candidates whose other arguments do not match fail at unification, which
+  can be far more expensive than the lookup it saves. -/
+  headIndex := false
+  /-- If positive, replace the subterms of the goal below this depth by metavariables before the
+  discrimination-tree lookup, so that its cost does not grow with the input function. This only
+  adds candidates, which then fail at unification. -/
+  lookupDepth : Nat := 0
+  /-- Normalize the synthesized data once, for the top-level result, instead of after every
+  rule application; each normalization that changes the data costs an `Eq.mp` in the proof. -/
+  normalizeAtEnd := true
   /-- Skip the `Eq.mp` congruence step of normalization when it changed nothing. -/
   skipTrivialCongr := true
   /-- In a composition `f ∘ g`, solve the inner goal `g` first, so that the intermediate argument

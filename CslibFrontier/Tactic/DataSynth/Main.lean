@@ -298,18 +298,52 @@ def normalize (e : Expr) : DataSynthM (Simp.Result) := do
 
   return r
 
-def Result.normalize (r : Result) : DataSynthM Result := do
+/-- Normalize the data of `r`. With `normalizeAtEnd`, intermediate results (`final := false`)
+only have their metavariables instantiated, and the top-level result is normalized once. -/
+def Result.normalize (r : Result) (final := false) : DataSynthM Result := do
   withProfileTrace "normalize result" do
-  let rs ← r.xs.mapM (fun x => instantiateMVars x >>= DataSynth.normalize)
-  if (← read).config.skipTrivialCongr &&
-      (r.xs.zip rs).all (fun (x, r) => r.proof?.isNone && r.expr == x) then
-    return r
+  let cfg := (← read).config
+  let xs ← r.xs.mapM instantiateMVars
+  if cfg.normalizeAtEnd && !final then
+    return { r with xs }
+  let rs ← xs.mapM DataSynth.normalize
+  -- the proof's type is the goal at `r.xs`, which instantiates to the goal at `xs`
+  if cfg.skipTrivialCongr &&
+      (xs.zip rs).all (fun (x, r) => r.proof?.isNone && r.expr == x) then
+    return { r with xs }
+  -- a definitional normalization of the final data needs only a type ascription
+  if final && rs.all (·.proof?.isNone) then
+    let xs := rs.map (·.expr)
+    return { r with xs, proof := ← mkExpectedTypeHint r.proof (r.goal.goal.beta xs) }
   withProfileTrace "congr" do
   r.congr rs
+
+/-- `e` with its subterms at depth `d` (counting arguments and binder bodies, not the
+application spine) replaced by fresh metavariables, which a discrimination tree lookup treats as
+wildcards. -/
+partial def truncateExpr (e : Expr) (d : Nat) : MetaM Expr := do
+  match e with
+  | .mdata _ b => truncateExpr b d
+  | .app f a =>
+    if d == 0 then mkFreshExprMVar none else
+    return .app (← truncateSpine f d) (← truncateExpr a (d - 1))
+  | .lam n t b bi =>
+    if d == 0 then mkFreshExprMVar none else return .lam n t (← truncateExpr b (d - 1)) bi
+  | .proj s i b =>
+    if d == 0 then mkFreshExprMVar none else return .proj s i (← truncateExpr b (d - 1))
+  | e => return e
+where
+  truncateSpine (f : Expr) (d : Nat) : MetaM Expr := do
+    match f with
+    | .app f a => return .app (← truncateSpine f d) (← truncateExpr a (d - 1))
+    | f => truncateExpr f d
 
 def Goal.getCandidateTheorems (g : Goal) : DataSynthM (Array GeneralTheorem) := do
   withProfileTrace "candidates" do
   let (_,e) ← g.mkFreshProofGoal
+  let e ← match (← read).config.lookupDepth with
+    | 0 => pure e
+    | d => truncateExpr e d
   let cfg := (← read).config
   let ext := dataSynthTheoremsExt.getState (← getEnv)
   let lookup (tree : RefinedDiscrTree GeneralTheorem) :
@@ -325,6 +359,16 @@ def Goal.getCandidateTheorems (g : Goal) : DataSynthM (Array GeneralTheorem) := 
         for thms in arrs do
           results := results.push (thms, (score, 0))
       return (results, tree)
+  if cfg.headIndex then
+    if let some i := g.dataSynthDecl.inputArg then
+      let h ← funHeadKey (e.getArg! i)
+      -- a metavariable function may match any theorem: use the tree for it
+      if h != `_star then
+        let thms := (ext.byHead[(g.dataSynthDecl.name, h)]?.getD #[]) ++
+          (ext.byHead[(g.dataSynthDecl.name, `_star)]?.getD #[])
+        -- `qsort` is not stable: sort by priority, then registration order
+        return (thms.zipIdx.qsort fun (x, i) (y, j) =>
+          x.priority > y.priority || (x.priority == y.priority && i < j)).map (·.1)
   let thms ←
     if cfg.cacheDiscrTree then do
       let start ← match (← get).theorems? with
