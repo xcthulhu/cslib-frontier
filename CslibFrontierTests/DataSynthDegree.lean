@@ -54,12 +54,13 @@ end Rules
 /-! ### Showing synthesized data -/
 
 open Lean Elab Command Meta Cslib.Tactic.DataSynth in
-/-- `#data_synth P` (or `#data_synth simp P`, which normalizes the synthesized data with `simp`)
-elaborates `P` with `_` for its output arguments, runs `data_synth` and prints
-the solved statement. -/
-elab "#data_synth" simp:(&" simp")? ppSpace t:term : command =>
+/-- `#data_synth P` (or `#data_synth simp P`, which normalizes the synthesized data with `simp`,
+or `#data_synth nat P`, which evaluates their numeral arithmetic) elaborates `P` with `_` for its
+output arguments, runs `data_synth` and prints the solved statement. -/
+elab "#data_synth" simp:(&" simp")? nat:(&" nat")? ppSpace t:term : command =>
     runTermElabM fun _ => do
-  let cfg : Cslib.Tactic.DataSynth.Config := if simp.isSome then { norm_simp := true } else {}
+  let cfg : Cslib.Tactic.DataSynth.Config :=
+    { norm_simp := simp.isSome, norm_nat := nat.isSome }
   let e ← Term.elabTerm t (some (.sort 0))
   Term.synthesizeSyntheticMVarsNoPostponing
   let e ← instantiateMVars e
@@ -170,6 +171,30 @@ theorem e5_funProp :
     ComputableInPolyTime (fun p : ℕ × List ℕ => (p.1 + 1, p.2 ++ [p.1]))
       (encPair encNat (encList encNat)) (encPair encNat (encList encNat)) := by
   fun_prop
+
+/-! ### Larger compositions
+
+Repeated subterms reuse cached results, and compositions solve the inner function first, which
+fixes the intermediate encoding: before that, `p.1.2.1` and `(p.1.1, p.2)` failed with an
+unassignable encoding. `norm_nat` evaluates the numeral degrees as they are built. -/
+
+/--
+info: ComputableInDegree (fun p => p.1 + p.2 + p.1 + p.2 + p.1 + p.2 + p.1)
+  (encPair encNat encNat) encNat 1 1
+-/
+#guard_msgs (whitespace := lax) in
+#data_synth nat ComputableInDegree (fun p : ℕ × ℕ => p.1 + p.2 + p.1 + p.2 + p.1 + p.2 + p.1)
+  (encPair encNat encNat) encNat _ _
+
+-- Shapes of `fun_prop` sites in `TensorNetwork/ChildCursor.lean` and `Orthogonal/Subdivision.lean`.
+theorem proj3_dataSynth : ComputableInDegree (fun p : ((ℕ × ℕ) × ℕ × ℕ) × ℕ => p.1.2.1)
+    (encPair (encPair (encPair encNat encNat) (encPair encNat encNat)) encNat) encNat 1 1 := by
+  data_synth (norm_nat := true)
+
+theorem projPair_dataSynth : ComputableInDegree (fun p : (ℕ × List ℕ) × (ℕ × ℕ) => (p.1.1, p.2))
+    (encPair (encPair encNat (encList encNat)) (encPair encNat encNat))
+    (encPair encNat (encPair encNat encNat)) 1 1 := by
+  data_synth (norm_nat := true)
 
 /-! ### Symbolic degrees from hypotheses (library: `ComputableInPolyTime.binary_add'`) -/
 
